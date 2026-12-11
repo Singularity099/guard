@@ -1,14 +1,29 @@
 # guard
 
-Protects your project from destructive AI-agent edits: instant file snapshots plus a pre-commit hook that blocks mass file deletion.
+Protects your project from destructive AI-agent edits: instant file snapshots with SHA-256 manifests, diffs, single-file restore, plus a pre-commit hook that blocks mass file deletion.
 
 ## Commands
 
 ```bash
-python guard_cli.py snap                 # snapshot → .guard/snapshots/<timestamp>/
-python guard_cli.py restore <timestamp>  # restore files from a snapshot
-python guard_cli.py install-hook         # install .git/hooks/pre-commit
+python guard_cli.py snap [root]                 # snapshot -> .guard/snapshots/<stamp>/
+python guard_cli.py list [root]                 # list available snapshots
+python guard_cli.py diff <root> <stamp>         # modified / deleted / added vs the working copy
+python guard_cli.py restore <root> <stamp>                # restore the whole snapshot
+python guard_cli.py restore <root> <stamp> path/to/file   # restore a single file
+python guard_cli.py install-hook [root]         # install .git/hooks/pre-commit
 ```
+
+### Choosing which files to copy
+
+```bash
+python guard_cli.py snap . --include '*.py' --include '*.md'
+```
+
+Without `--include` the snapshot copies every project file (skipping `.git`, `node_modules`, build folders and other hidden directories).
+
+### Hashes
+
+Every snapshot writes `.guard/manifests/<stamp>.json` with the SHA-256 of each copied file. `diff` compares those hashes against the working copy, so it reports exactly what changed — modified, deleted or new files.
 
 ## How the hook works
 

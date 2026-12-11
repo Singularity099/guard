@@ -1,10 +1,20 @@
+import hashlib
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from guard import create_snapshot, install_hook, restore_snapshot, should_block_commit
+from guard import (
+    create_snapshot,
+    diff_snapshot,
+    install_hook,
+    list_snapshots,
+    restore_file,
+    restore_snapshot,
+    should_block_commit,
+)
 
 
 class SnapshotTests(unittest.TestCase):
@@ -111,6 +121,105 @@ class HookCheckTests(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 0)
+
+
+class ManifestTests(unittest.TestCase):
+    def test_snapshot_writes_manifest_with_sha256(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "a.py"), "w", encoding="utf-8") as f:
+                f.write("print('hello')\n")
+
+            create_snapshot(root, "20260101-120000")
+
+            manifest_path = os.path.join(root, ".guard", "manifests", "20260101-120000.json")
+            self.assertTrue(os.path.isfile(manifest_path))
+            with open(manifest_path, encoding="utf-8") as f:
+                manifest = json.load(f)
+            with open(os.path.join(root, "a.py"), "rb") as f:
+                expected = hashlib.sha256(f.read()).hexdigest()
+            self.assertEqual(manifest["files"]["a.py"], expected)
+
+    def test_list_snapshots_returns_stamps_sorted(self):
+        with tempfile.TemporaryDirectory() as root:
+            create_snapshot(root, "20260101-120000")
+            create_snapshot(root, "20260102-120000")
+
+            self.assertEqual(list_snapshots(root), ["20260101-120000", "20260102-120000"])
+
+
+class DiffTests(unittest.TestCase):
+    def test_diff_reports_modified_added_and_deleted(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "keep.py"), "w", encoding="utf-8") as f:
+                f.write("keep\n")
+            with open(os.path.join(root, "gone.py"), "w", encoding="utf-8") as f:
+                f.write("gone\n")
+            create_snapshot(root, "20260101-120000")
+
+            with open(os.path.join(root, "keep.py"), "w", encoding="utf-8") as f:
+                f.write("changed\n")
+            os.remove(os.path.join(root, "gone.py"))
+            with open(os.path.join(root, "new.py"), "w", encoding="utf-8") as f:
+                f.write("new\n")
+
+            diff = diff_snapshot(root, "20260101-120000")
+
+            self.assertEqual(diff["modified"], ["keep.py"])
+            self.assertEqual(diff["deleted"], ["gone.py"])
+            self.assertEqual(diff["added"], ["new.py"])
+
+    def test_diff_is_empty_when_nothing_changed(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "a.py"), "w", encoding="utf-8") as f:
+                f.write("same\n")
+            create_snapshot(root, "20260101-120000")
+
+            diff = diff_snapshot(root, "20260101-120000")
+
+            self.assertEqual(diff, {"modified": [], "deleted": [], "added": []})
+
+
+class SingleFileRestoreTests(unittest.TestCase):
+    def test_restore_file_restores_only_the_requested_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("one.txt", "two.txt"):
+                with open(os.path.join(root, name), "w", encoding="utf-8") as f:
+                    f.write(f"original {name}\n")
+            create_snapshot(root, "20260101-120000")
+
+            for name in ("one.txt", "two.txt"):
+                with open(os.path.join(root, name), "w", encoding="utf-8") as f:
+                    f.write(f"broken {name}\n")
+
+            restore_file(root, "20260101-120000", "one.txt")
+
+            with open(os.path.join(root, "one.txt"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "original one.txt\n")
+            with open(os.path.join(root, "two.txt"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "broken two.txt\n")
+
+    def test_restore_file_raises_for_missing_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "a.txt"), "w", encoding="utf-8") as f:
+                f.write("a\n")
+            create_snapshot(root, "20260101-120000")
+
+            with self.assertRaises(FileNotFoundError):
+                restore_file(root, "20260101-120000", "missing.txt")
+
+
+class IncludeFilterTests(unittest.TestCase):
+    def test_snap_include_copies_only_matching_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "keep.py"), "w", encoding="utf-8") as f:
+                f.write("keep\n")
+            with open(os.path.join(root, "skip.txt"), "w", encoding="utf-8") as f:
+                f.write("skip\n")
+
+            path = create_snapshot(root, "20260101-120000", include=["*.py"])
+
+            self.assertTrue(os.path.isfile(os.path.join(path, "keep.py")))
+            self.assertFalse(os.path.exists(os.path.join(path, "skip.txt")))
 
 
 if __name__ == "__main__":
